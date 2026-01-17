@@ -1,0 +1,14 @@
+{
+  "name": "vs-ai-studio",
+  "private": true,
+  "version": "0.1.0",
+  "description": "VS AI Studio - 可控的 AI 原型 IDE（本地 Web 原型）",
+  "scripts": {
+    "dev": "node src/server/server.js",
+    "start": "node src/server/server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
+
