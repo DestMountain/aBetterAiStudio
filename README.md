@@ -35,6 +35,10 @@
   - 点 `预览 URL` 生成/复制当前 checkpoint 的 `/share/.../` 链接
   - 历史记录里每条成功操作都有 checkpoint，可直接打开或回退
 
+## Chrome Extension（Inspect/Annotate）
+
+仓库新增了一个 Chrome Extension，用于在任意页面中实现「选中元素 + 标注矩形 + 生成 Prompt」的流程，类似 Figma Make / Agentation 的交互体验。详情见：`docs/chrome-extension.md`。
+
 ## 已知限制
 
 - `issues/20260115-sandbox-no-listen.md`：在当前 Codex 沙箱里无法监听端口（`EPERM`），因此无法在本回合内端到端运行验证；在本机终端运行不受影响。
