@@ -1,14 +1,13 @@
 {
-  "name": "vs-ai-studio",
+  "name": "vs-ai-studio-inspect",
   "private": true,
   "version": "0.1.0",
-  "description": "VS AI Studio - 可控的 AI 原型 IDE（本地 Web 原型）",
+  "description": "Chrome extension: inspect/annotate web elements and generate AI edit prompts.",
   "scripts": {
-    "dev": "node src/server/server.js",
-    "start": "node src/server/server.js"
+    "check": "node --check background.js && node --check contentScript.js",
+    "test": "npm run check"
   },
   "engines": {
     "node": ">=18"
   }
 }
-
