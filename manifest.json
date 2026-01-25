@@ -2,14 +2,12 @@
   "manifest_version": 3,
   "name": "VS AI Studio Inspect",
   "version": "0.1.0",
-  "description": "Inspect/annotate web elements and generate AI edit prompts.",
+  "description": "Inspect web elements and generate AI edit prompts.",
   "action": {
-    "default_title": "VS AI Studio Inspect"
+    "default_title": "VS AI Studio Inspect",
+    "default_popup": "popup.html"
   },
-  "background": {
-    "service_worker": "background.js"
-  },
-  "permissions": ["activeTab", "clipboardWrite"],
+  "permissions": ["activeTab", "clipboardWrite", "storage"],
   "host_permissions": ["<all_urls>"],
   "content_scripts": [
     {

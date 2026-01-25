@@ -3,14 +3,14 @@
 ## Project Structure & Module Organization
 
 - `manifest.json`: Chrome Extension (Manifest V3) entry.
-- `background.js`: Service worker (handles extension lifecycle).
-- `contentScript.js`: Runs in pages/iframes to power hover/select/annotate and communicates with the top-frame UI.
+- `contentScript.js`: Runs in pages/iframes to power hover/select and the in-page bottom-right toolbar.
+- `popup.html` / `popup.js` / `popup.css`: Extension Popup (settings + injection/status hints).
 - `docs/`: Usage notes and design rationale (start with `docs/chrome-extension.md`).
 
 ## Build, Test, and Development Commands
 
 - `npm test`: Runs lightweight checks (syntax validation).
-- `npm run check`: Same as above; uses `node --check` on `background.js` and `contentScript.js`.
+- `npm run check`: Same as above; uses `node --check` on `contentScript.js` and `popup.js`.
 - Load locally: `chrome://extensions/` → enable Developer mode → “Load unpacked” → select the repo root (the folder containing `manifest.json`).
 
 ## Coding Style & Naming Conventions
@@ -23,7 +23,7 @@
 
 - No automated browser harness yet. Before submitting changes, manually verify:
   - Element selection (hover highlight + click select).
-  - Rectangle annotation (drag to mark + prompt generation).
+  - Selection persistence + clear (`ESC` and “清除”).
   - Cross-frame selection on pages that render content in iframes (e.g., Google AI Studio preview).
 
 ## Commit & Pull Request Guidelines

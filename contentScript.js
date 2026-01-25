@@ -1,7 +1,12 @@
 (() => {
-  const SOURCE = "vs-ai-studio-ext";
-  const ROOT_ID = "vs-ai-studio-extension-root";
+  const SOURCE = "vs-inspect-ext";
+  const ROOT_ID = "vs-inspect-root";
+  const STYLE_ID = "vs-inspect-style";
+  const SETTINGS_KEY = "vsInspectSettings";
+
   if (document.getElementById(ROOT_ID)) return;
+
+  const FRAME_ID = `f_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
 
   const isTopFrame = (() => {
     try {
@@ -11,26 +16,39 @@
     }
   })();
 
-  // Marker (created in every frame to avoid double-init)
+  const DEFAULT_SETTINGS = {
+    enabled: false,
+    language: "zh-CN",
+    template: "compact", // compact | full
+    include: {
+      selector: true,
+      text: true,
+      outerHTML: true,
+      styles: false,
+      hint: false,
+      parent: false,
+    },
+    defaultScope: "element", // element | similar | global
+  };
+
   const root = document.createElement("div");
   root.id = ROOT_ID;
-  root.setAttribute("data-vs-ai-studio-ext-root", "true");
+  root.setAttribute("data-vs-inspect-root", "true");
   root.style.display = "none";
   document.documentElement.appendChild(root);
 
-  const state = {
+  const runtime = {
+    enabled: false,
     selectMode: false,
-    annotateMode: false,
     hovered: null,
     selected: null,
-    rect: null,
-    dragStart: null,
   };
 
-  let selectionSnapshot = null;
-  let rectOverlay = null;
-  let rectEl = null;
-  let onSelection = null;
+  let settings = structuredClone(DEFAULT_SETTINGS);
+
+  const frameRegistry = {
+    ids: new Set(),
+  };
 
   function isUiEvent(event) {
     if (!event?.composedPath) return false;
@@ -41,93 +59,55 @@
     if (!el || !(el instanceof Element)) return false;
     if (el.id === ROOT_ID) return true;
     if (el.closest?.(`#${ROOT_ID}`)) return true;
-    if (el.closest?.("[data-vs-ai-studio-ext-overlay]")) return true;
+    if (el.closest?.("[data-vs-inspect-overlay]")) return true;
     return false;
   }
 
   function ensureHighlightStyle() {
-    const id = "vs-ai-studio-extension-style";
-    if (document.getElementById(id)) return;
+    if (document.getElementById(STYLE_ID)) return;
     const styleTag = document.createElement("style");
-    styleTag.id = id;
+    styleTag.id = STYLE_ID;
     styleTag.textContent = `
-      [data-vs-ai-studio-hover] { outline: 2px solid #38bdf8 !important; outline-offset: 2px !important; }
-      [data-vs-ai-studio-selected] { outline: 2px solid #7c3aed !important; outline-offset: 2px !important; }
+      [data-vs-inspect-hover="true"] { outline: 2px solid #38bdf8 !important; outline-offset: 2px !important; }
+      [data-vs-inspect-selected="true"] { outline: 2px solid #7c3aed !important; outline-offset: 2px !important; }
     `;
     document.head.appendChild(styleTag);
   }
 
-  function ensureRectOverlay() {
-    if (rectOverlay) return;
-    rectOverlay = document.createElement("div");
-    rectOverlay.setAttribute("data-vs-ai-studio-ext-overlay", "true");
-    rectOverlay.style.cssText = `
-      position: fixed;
-      inset: 0;
-      z-index: 2147483646;
-      pointer-events: none;
-      display: none;
-    `;
-    rectEl = document.createElement("div");
-    rectEl.style.cssText = `
-      position: absolute;
-      border: 2px dashed rgba(124, 58, 237, 0.85);
-      background: rgba(124, 58, 237, 0.18);
-      border-radius: 10px;
-      left: 0;
-      top: 0;
-      width: 0;
-      height: 0;
-    `;
-    rectOverlay.appendChild(rectEl);
-    document.documentElement.appendChild(rectOverlay);
-  }
-
-  function showRect(rect) {
-    ensureRectOverlay();
-    rectOverlay.style.display = "block";
-    rectEl.style.left = `${rect.x}px`;
-    rectEl.style.top = `${rect.y}px`;
-    rectEl.style.width = `${rect.w}px`;
-    rectEl.style.height = `${rect.h}px`;
-  }
-
-  function hideRect() {
-    if (!rectOverlay) return;
-    rectOverlay.style.display = "none";
-  }
-
   function clearHover() {
-    if (state.hovered) {
-      state.hovered.removeAttribute("data-vs-ai-studio-hover");
-      state.hovered = null;
-    }
+    if (!runtime.hovered) return;
+    runtime.hovered.removeAttribute("data-vs-inspect-hover");
+    runtime.hovered = null;
   }
 
   function clearSelected() {
-    if (state.selected) {
-      state.selected.removeAttribute("data-vs-ai-studio-selected");
-    }
+    if (!runtime.selected) return;
+    runtime.selected.removeAttribute("data-vs-inspect-selected");
+    runtime.selected = null;
+  }
+
+  function clearSelection() {
+    clearHover();
+    clearSelected();
+  }
+
+  function setHover(el) {
+    if (runtime.hovered === el) return;
+    clearHover();
+    runtime.hovered = el instanceof Element ? el : null;
+    if (runtime.hovered) runtime.hovered.setAttribute("data-vs-inspect-hover", "true");
   }
 
   function setSelected(el) {
     clearSelected();
-    state.selected = el instanceof Element ? el : null;
-    if (state.selected) state.selected.setAttribute("data-vs-ai-studio-selected", "true");
-  }
-
-  function setHover(el) {
-    if (state.hovered === el) return;
-    clearHover();
-    state.hovered = el instanceof Element ? el : null;
-    if (state.hovered) state.hovered.setAttribute("data-vs-ai-studio-hover", "true");
+    runtime.selected = el instanceof Element ? el : null;
+    if (runtime.selected) runtime.selected.setAttribute("data-vs-inspect-selected", "true");
   }
 
   function getDataHint(el, attr) {
     if (!el) return "";
     const value = el.getAttribute(attr);
-    if (value) return value;
-    return "";
+    return value || "";
   }
 
   function findSourceHint(el) {
@@ -163,52 +143,97 @@
     return parts.join(" > ");
   }
 
-  function rectFromElement(el) {
-    if (!el) return null;
-    const r = el.getBoundingClientRect();
-    return { x: r.x, y: r.y, w: r.width, h: r.height };
+  function getTextHints(el) {
+    const visibleTextRaw = ((el.innerText || el.textContent || "") + "").trim();
+    const visibleText = visibleTextRaw.replace(/\s+/g, " ").slice(0, 160);
+
+    const attrPairs = [];
+    const aria = el.getAttribute("aria-label");
+    if (aria) attrPairs.push(`aria-label="${aria}"`);
+    const placeholder = el.getAttribute("placeholder");
+    if (placeholder) attrPairs.push(`placeholder="${placeholder}"`);
+    const title = el.getAttribute("title");
+    if (title) attrPairs.push(`title="${title}"`);
+    const alt = el.getAttribute("alt");
+    if (alt) attrPairs.push(`alt="${alt}"`);
+    const name = el.getAttribute("name");
+    if (name) attrPairs.push(`name="${name}"`);
+    const role = el.getAttribute("role");
+    if (role) attrPairs.push(`role="${role}"`);
+
+    const attributesText = attrPairs.join(" ");
+    const combined = [visibleText, attributesText].filter(Boolean).join(" | ") || "none";
+
+    return { visibleText: visibleText || "", attributesText: attributesText || "", combined };
+  }
+
+  function normalizeHtml(html) {
+    return (html || "").replace(/\s+/g, " ").trim();
+  }
+
+  function getOuterHTML(el) {
+    const maxLen = 2400;
+    const raw = normalizeHtml(el?.outerHTML || "");
+    if (!raw) return "unknown";
+    if (raw.length <= maxLen) return raw;
+    return `${raw.slice(0, maxLen)} …(truncated)`;
+  }
+
+  function getStyleSnippet(el) {
+    if (!el) return "";
+    const cs = getComputedStyle(el);
+    const props = [
+      "display",
+      "position",
+      "color",
+      "background-color",
+      "font-size",
+      "font-weight",
+      "line-height",
+      "border",
+      "border-radius",
+      "padding",
+      "margin",
+      "width",
+      "height",
+    ];
+    const pairs = props
+      .map((p) => `${p}: ${cs.getPropertyValue(p).trim()}`)
+      .filter((line) => !line.endsWith(":"));
+    return pairs.join("; ");
+  }
+
+  function getParentContext(el) {
+    const parent = el?.parentElement;
+    if (!parent) return "";
+    const selector = getCssSelector(parent) || parent.tagName?.toLowerCase?.() || "unknown";
+    const outerHTML = getOuterHTML(parent);
+    return `parent selector: ${selector}\nparent outerHTML: ${outerHTML}`;
   }
 
   function buildSelectionSnapshot() {
-    const el = state.selected;
-    const rect = state.rect || rectFromElement(el);
-    const selector = getCssSelector(el);
-    const tag = el ? el.tagName.toLowerCase() : "unknown";
-    const hint = el ? findSourceHint(el) : "unknown";
-    const textPreview = el ? (el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 120) : "";
-
-    const id = el?.id ? `#${el.id}` : "";
-    const classList = el ? Array.from(el.classList || []).slice(0, 4).join(".") : "";
-    const classes = classList ? `.${classList}` : "";
-
-    const metaLines = [];
-    if (el) {
-      metaLines.push(`元素: ${tag}${id}${classes}`);
-      if (textPreview) metaLines.push(`文本: ${textPreview.slice(0, 60)}`);
-    }
-    if (rect) metaLines.push(`矩形(px): ${Math.round(rect.x)},${Math.round(rect.y)} ${Math.round(rect.w)}x${Math.round(rect.h)}`);
-
+    const el = runtime.selected;
+    if (!el) return null;
+    const selector = getCssSelector(el) || "unknown";
+    const tag = el.tagName ? el.tagName.toLowerCase() : "unknown";
+    const hint = findSourceHint(el);
+    const textHints = getTextHints(el);
+    const outerHTML = getOuterHTML(el);
+    const styles = getStyleSnippet(el);
+    const parent = getParentContext(el);
     return {
-      frameUrl: location.href,
-      selector: selector || "unknown",
+      frameId: FRAME_ID,
+      inIframe: !isTopFrame,
+      selector,
       tag,
       hint,
-      textPreview: textPreview || "none",
-      rect,
-      viewport: { w: window.innerWidth, h: window.innerHeight },
-      meta: metaLines.join("\n") || "尚未选择",
+      text: textHints.combined,
+      visibleText: textHints.visibleText || "",
+      attributesText: textHints.attributesText || "",
+      outerHTML,
+      styles,
+      parent,
     };
-  }
-
-  function setModes({ selectMode, annotateMode }) {
-    state.selectMode = Boolean(selectMode);
-    state.annotateMode = Boolean(annotateMode);
-    if (state.selectMode && state.annotateMode) state.selectMode = false;
-    if (!state.selectMode) clearHover();
-    if (!state.annotateMode) {
-      state.dragStart = null;
-      hideRect();
-    }
   }
 
   function relayToChildFrames(message) {
@@ -222,27 +247,669 @@
     }
   }
 
-  function notifySelection({ doneMode } = {}) {
-    selectionSnapshot = buildSelectionSnapshot();
-    if (isTopFrame) {
-      onSelection?.({ selection: selectionSnapshot, doneMode: doneMode || null });
-      return;
+  function setRuntimeState(next) {
+    const nextEnabled = Boolean(next.enabled);
+    const nextSelectMode = Boolean(next.selectMode);
+
+    const enabledChanged = runtime.enabled !== nextEnabled;
+    runtime.enabled = nextEnabled;
+    runtime.selectMode = nextSelectMode;
+
+    if (!runtime.selectMode) clearHover();
+    if (!runtime.enabled) clearSelection();
+    if (enabledChanged && runtime.enabled) ensureHighlightStyle();
+  }
+
+  function broadcastRuntimeState() {
+    const msg = { source: SOURCE, type: "setRuntimeState", enabled: runtime.enabled, selectMode: runtime.selectMode };
+    relayToChildFrames(msg);
+  }
+
+  function broadcastClearSelection(exceptFrameId) {
+    const msg = { source: SOURCE, type: "clearSelection", exceptFrameId: exceptFrameId || null };
+    relayToChildFrames(msg);
+  }
+
+  function normalizeSettings(saved) {
+    const base = structuredClone(DEFAULT_SETTINGS);
+    const merged = { ...base, ...(saved || {}) };
+    merged.include = { ...base.include, ...(saved?.include || {}) };
+    if (!["zh-CN", "en"].includes(merged.language)) merged.language = "zh-CN";
+    if (!["compact", "full"].includes(merged.template)) merged.template = "compact";
+    if (!["element", "similar", "global"].includes(merged.defaultScope)) merged.defaultScope = "element";
+    return merged;
+  }
+
+  function readSettings() {
+    return new Promise((resolve) => {
+      chrome.storage.sync.get([SETTINGS_KEY], (res) => {
+        resolve(res?.[SETTINGS_KEY] || null);
+      });
+    });
+  }
+
+  function applySettings(next) {
+    settings = normalizeSettings(next);
+    setRuntimeState({ enabled: settings.enabled, selectMode: runtime.selectMode && settings.enabled });
+    if (isTopFrame) ensureTopUi();
+    if (isTopFrame) renderTopUi();
+    if (isTopFrame) broadcastRuntimeState();
+  }
+
+  const i18n = {
+    "zh-CN": {
+      on: "ON",
+      off: "OFF",
+      selectStart: "开始选取",
+      selectStop: "停止选取",
+      clear: "清除",
+      copy: "复制",
+      copied: "已复制，去粘贴即可",
+      needInstruction: "请先输入修改指令。",
+      needSelection: "请先选中页面元素。",
+      collapsedNoSelection: "未选中",
+      collapsedSelected: "已选中",
+      collapsedSelecting: "选取中",
+      instructionLabel: "修改指令 *",
+      scopeLabel: "作用范围",
+      scopeElement: "仅此元素",
+      scopeSimilar: "同类元素",
+      scopeGlobal: "全局",
+      promptDebug: "查看/编辑 Prompt（调试）",
+      resetPrompt: "重置 Prompt",
+      copySelector: "复制 selector",
+      copyOuterHTML: "复制 outerHTML",
+      selectedLabel: "已选中",
+    },
+    en: {
+      on: "ON",
+      off: "OFF",
+      selectStart: "Pick",
+      selectStop: "Stop",
+      clear: "Clear",
+      copy: "Copy",
+      copied: "Copied. Paste it anywhere.",
+      needInstruction: "Please enter an instruction.",
+      needSelection: "Please select an element first.",
+      collapsedNoSelection: "No selection",
+      collapsedSelected: "Selected",
+      collapsedSelecting: "Picking",
+      instructionLabel: "Instruction *",
+      scopeLabel: "Scope",
+      scopeElement: "Element",
+      scopeSimilar: "Similar",
+      scopeGlobal: "Global",
+      promptDebug: "View/Edit Prompt (Debug)",
+      resetPrompt: "Reset Prompt",
+      copySelector: "Copy selector",
+      copyOuterHTML: "Copy outerHTML",
+      selectedLabel: "Selected",
+    },
+  };
+
+  function t(key) {
+    const lang = settings.language || "zh-CN";
+    return i18n[lang]?.[key] || i18n["zh-CN"][key] || key;
+  }
+
+  function scopeLabel(scope) {
+    if (scope === "similar") return t("scopeSimilar");
+    if (scope === "global") return t("scopeGlobal");
+    return t("scopeElement");
+  }
+
+  function summarizeSelection(selection) {
+    if (!selection) return "";
+    const text = selection.visibleText || selection.attributesText || selection.text || "";
+    const snippet = text ? ` · “${text.slice(0, 40)}”` : "";
+    return `${selection.tag || "element"}${snippet}`;
+  }
+
+  function shouldInclude(field) {
+    if (settings.template === "compact") {
+      return ["selector", "text", "outerHTML"].includes(field);
     }
-    try {
-      window.top.postMessage({ source: SOURCE, type: "selection", selection: selectionSnapshot, doneMode: doneMode || null }, "*");
-    } catch {
-      // ignore
+    return Boolean(settings.include?.[field]);
+  }
+
+  function buildPrompt({ selection, instruction, scope }) {
+    const lines = [];
+    const lang = settings.language || "zh-CN";
+    const scopeText = scopeLabel(scope);
+
+    if (lang === "en") {
+      lines.push("You are a frontend editing assistant. Only change the specified target/scope, and avoid unrelated changes.");
+      lines.push(`Scope: ${scopeText}`);
+      lines.push("Instruction:");
+      lines.push(instruction);
+      lines.push("");
+      lines.push("Target:");
+      if (shouldInclude("selector")) lines.push(`CSS selector: ${selection.selector || "unknown"}`);
+      if (shouldInclude("text")) lines.push(`Text/attrs: ${selection.text || "none"}`);
+      if (shouldInclude("outerHTML")) {
+        lines.push("outerHTML:");
+        lines.push(selection.outerHTML || "unknown");
+      }
+      if (shouldInclude("styles") && selection.styles) lines.push(`Styles: ${selection.styles}`);
+      if (shouldInclude("parent") && selection.parent) {
+        lines.push("");
+        lines.push("Context:");
+        lines.push(selection.parent);
+      }
+      if (shouldInclude("hint") && selection.hint) lines.push(`Hint: ${selection.hint}`);
+      if (selection.inIframe) lines.push("Note: The element may be inside an iframe.");
+      return lines.filter(Boolean).join("\n");
+    }
+
+    lines.push("你是一个前端修改助手，只在指定范围内修改，不要影响其它内容。");
+    lines.push(`作用范围：${scopeText}`);
+    lines.push("修改指令：");
+    lines.push(instruction);
+    lines.push("");
+    lines.push("目标信息：");
+    if (shouldInclude("selector")) lines.push(`CSS selector: ${selection.selector || "unknown"}`);
+    if (shouldInclude("text")) lines.push(`文本/关键属性: ${selection.text || "none"}`);
+    if (shouldInclude("outerHTML")) {
+      lines.push("outerHTML:");
+      lines.push(selection.outerHTML || "unknown");
+    }
+    if (shouldInclude("styles") && selection.styles) lines.push(`样式摘要: ${selection.styles}`);
+    if (shouldInclude("parent") && selection.parent) {
+      lines.push("");
+      lines.push("上下文：");
+      lines.push(selection.parent);
+    }
+    if (shouldInclude("hint") && selection.hint) lines.push(`来源线索: ${selection.hint}`);
+    if (selection.inIframe) lines.push("备注：该元素可能位于 iframe 内。");
+    return lines.filter(Boolean).join("\n");
+  }
+
+  function copyText(text) {
+    return navigator.clipboard.writeText(text).catch(() => {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "true");
+      ta.style.position = "fixed";
+      ta.style.left = "-99999px";
+      ta.style.top = "-99999px";
+      document.documentElement.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    });
+  }
+
+  // Top-frame UI
+  const topUi = {
+    ready: false,
+    shadow: null,
+    expanded: false,
+    selection: null,
+    instruction: "",
+    scope: null,
+    promptOpen: false,
+    promptEdited: false,
+    promptText: "",
+    els: {},
+    toastTimer: null,
+  };
+
+  function ensureTopUi() {
+    if (!isTopFrame || topUi.ready) return;
+    topUi.ready = true;
+    root.style.display = "block";
+
+    topUi.shadow = root.attachShadow({ mode: "open" });
+    topUi.shadow.innerHTML = `
+      <style>
+        :host { all: initial; }
+        .dock {
+          position: fixed;
+          right: 16px;
+          bottom: 16px;
+          z-index: 2147483647;
+          font-family: "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+        }
+        .bar {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          padding: 10px 12px;
+          border-radius: 999px;
+          background: #111827;
+          color: #e5e7eb;
+          border: 1px solid #1f2937;
+          box-shadow: 0 12px 24px rgba(0, 0, 0, 0.25);
+        }
+        .status {
+          max-width: 220px;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          font-size: 12px;
+          color: #cbd5e1;
+        }
+        .pill {
+          border: 1px solid #334155;
+          background: #0b1120;
+          color: #e2e8f0;
+          border-radius: 999px;
+          padding: 6px 10px;
+          font-size: 12px;
+          cursor: pointer;
+          user-select: none;
+        }
+        .pill.primary {
+          border-color: #2563eb;
+          background: #1d4ed8;
+          color: #eff6ff;
+        }
+        .pill.danger {
+          border-color: #7c3aed;
+          background: rgba(124, 58, 237, 0.22);
+          color: #f5f3ff;
+        }
+        .pill:disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
+        }
+        .chev {
+          border: none;
+          background: transparent;
+          color: #94a3b8;
+          cursor: pointer;
+          padding: 2px 4px;
+          font-size: 12px;
+        }
+        .panel {
+          margin-top: 10px;
+          width: 360px;
+          padding: 12px;
+          background: #0f172a;
+          color: #e2e8f0;
+          border-radius: 16px;
+          border: 1px solid #1f2937;
+          box-shadow: 0 16px 32px rgba(0, 0, 0, 0.35);
+          display: none;
+        }
+        .panel.open { display: block; }
+        .panelHeader {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          font-size: 14px;
+          font-weight: 700;
+          margin-bottom: 10px;
+        }
+        .close {
+          border: none;
+          background: transparent;
+          color: #94a3b8;
+          cursor: pointer;
+          padding: 4px 6px;
+        }
+        .field {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          margin-bottom: 10px;
+        }
+        .label {
+          font-size: 12px;
+          color: #94a3b8;
+        }
+        textarea {
+          resize: vertical;
+          min-height: 64px;
+          border-radius: 12px;
+          border: 1px solid #334155;
+          padding: 8px;
+          background: #0b1120;
+          color: #e2e8f0;
+          font-size: 12px;
+          font-family: inherit;
+        }
+        .meta {
+          font-size: 12px;
+          color: #cbd5e1;
+          background: rgba(2, 6, 23, 0.55);
+          border: 1px solid #1f2937;
+          border-radius: 12px;
+          padding: 8px;
+          white-space: pre-wrap;
+        }
+        .scopeRow {
+          display: flex;
+          gap: 10px;
+          align-items: center;
+          flex-wrap: wrap;
+          font-size: 12px;
+          color: #cbd5e1;
+        }
+        .scopeRow label { display: inline-flex; gap: 6px; align-items: center; }
+        .btnRow { display: flex; gap: 8px; margin-top: 4px; }
+        details {
+          border: 1px solid #1f2937;
+          border-radius: 12px;
+          padding: 10px;
+          background: rgba(2, 6, 23, 0.25);
+          margin-top: 10px;
+        }
+        summary { cursor: pointer; font-size: 12px; color: #cbd5e1; }
+        .toast {
+          margin-top: 10px;
+          font-size: 12px;
+          color: #e2e8f0;
+          background: rgba(30, 41, 59, 0.85);
+          border: 1px solid #334155;
+          border-radius: 12px;
+          padding: 8px 10px;
+          display: none;
+          white-space: pre-wrap;
+        }
+        .toast.show { display: block; }
+        .tinyRow { display: flex; gap: 8px; margin-top: 8px; }
+        .tinyRow .pill { flex: 1; padding: 6px 10px; }
+      </style>
+      <div class="dock" data-vs-inspect-overlay="true">
+        <div class="bar" data-role="bar">
+          <button class="chev" data-action="toggleExpand" type="button">▴</button>
+          <div class="status" data-role="status"></div>
+          <button class="pill danger" data-action="toggleSelect" type="button"></button>
+          <button class="pill" data-action="clear" type="button"></button>
+          <button class="pill primary" data-action="copy" type="button"></button>
+        </div>
+
+        <div class="panel" data-role="panel">
+          <div class="panelHeader">
+            <span>VS Inspect</span>
+            <button class="close" data-action="toggleExpand" type="button">✕</button>
+          </div>
+
+          <div class="field">
+            <div class="label" data-role="selectedLabel"></div>
+            <div class="meta" data-role="selectionMeta"></div>
+          </div>
+
+          <div class="field">
+            <div class="label" data-role="instructionLabel"></div>
+            <textarea data-role="instruction" placeholder="例如：将按钮改为紫色，文字保持一行"></textarea>
+          </div>
+
+          <div class="field">
+            <div class="label" data-role="scopeLabel"></div>
+            <div class="scopeRow" data-role="scopeRow">
+              <label><input type="radio" name="vs_inspect_scope" value="element" /> <span data-role="scopeElement"></span></label>
+              <label><input type="radio" name="vs_inspect_scope" value="similar" /> <span data-role="scopeSimilar"></span></label>
+              <label><input type="radio" name="vs_inspect_scope" value="global" /> <span data-role="scopeGlobal"></span></label>
+            </div>
+          </div>
+
+          <div class="btnRow">
+            <button class="pill danger" data-action="toggleSelect" type="button"></button>
+            <button class="pill" data-action="clear" type="button"></button>
+            <button class="pill primary" data-action="copy" type="button"></button>
+          </div>
+
+          <details data-role="promptDetails">
+            <summary data-role="promptSummary"></summary>
+            <div class="field" style="margin-top: 10px;">
+              <div class="label">Prompt</div>
+              <textarea data-role="prompt"></textarea>
+              <div class="tinyRow">
+                <button class="pill" data-action="resetPrompt" type="button"></button>
+                <button class="pill primary" data-action="copy" type="button"></button>
+              </div>
+              <div class="tinyRow">
+                <button class="pill" data-action="copySelector" type="button"></button>
+                <button class="pill" data-action="copyOuterHTML" type="button"></button>
+              </div>
+            </div>
+          </details>
+
+          <div class="toast" data-role="toast"></div>
+        </div>
+      </div>
+    `;
+
+    const $ = (sel) => topUi.shadow.querySelector(sel);
+    topUi.els = {
+      status: $("[data-role='status']"),
+      panel: $("[data-role='panel']"),
+      selectionMeta: $("[data-role='selectionMeta']"),
+      instruction: $("[data-role='instruction']"),
+      toast: $("[data-role='toast']"),
+      promptDetails: $("[data-role='promptDetails']"),
+      promptSummary: $("[data-role='promptSummary']"),
+      prompt: $("[data-role='prompt']"),
+      labels: {
+        selected: $("[data-role='selectedLabel']"),
+        instruction: $("[data-role='instructionLabel']"),
+        scope: $("[data-role='scopeLabel']"),
+        scopeElement: $("[data-role='scopeElement']"),
+        scopeSimilar: $("[data-role='scopeSimilar']"),
+        scopeGlobal: $("[data-role='scopeGlobal']"),
+      },
+      scopeRadios: Array.from(topUi.shadow.querySelectorAll("input[name='vs_inspect_scope']")),
+      btns: Array.from(topUi.shadow.querySelectorAll("[data-action]")),
+      expandBtns: Array.from(topUi.shadow.querySelectorAll("[data-action='toggleExpand']")),
+      toggleSelectBtns: Array.from(topUi.shadow.querySelectorAll("[data-action='toggleSelect']")),
+      clearBtns: Array.from(topUi.shadow.querySelectorAll("[data-action='clear']")),
+      copyBtns: Array.from(topUi.shadow.querySelectorAll("[data-action='copy']")),
+      resetPromptBtns: Array.from(topUi.shadow.querySelectorAll("[data-action='resetPrompt']")),
+      copySelectorBtns: Array.from(topUi.shadow.querySelectorAll("[data-action='copySelector']")),
+      copyOuterHTMLBtns: Array.from(topUi.shadow.querySelectorAll("[data-action='copyOuterHTML']")),
+    };
+
+    for (const btn of topUi.els.expandBtns) {
+      btn.addEventListener("click", () => {
+        topUi.expanded = !topUi.expanded;
+        topUi.promptEdited = false;
+        renderTopUi();
+      });
+    }
+
+    for (const btn of topUi.els.toggleSelectBtns) {
+      btn.addEventListener("click", () => {
+        if (!runtime.enabled) return;
+        runtime.selectMode = !runtime.selectMode;
+        if (!runtime.selectMode) clearHover();
+        broadcastRuntimeState();
+        renderTopUi();
+      });
+    }
+
+    for (const btn of topUi.els.clearBtns) {
+      btn.addEventListener("click", () => clearAndStopEverywhere());
+    }
+
+    for (const btn of topUi.els.copyBtns) {
+      btn.addEventListener("click", () => void handleCopy());
+    }
+
+    topUi.els.instruction.addEventListener("input", () => {
+      topUi.instruction = topUi.els.instruction.value;
+      if (!topUi.promptEdited) syncPromptIfVisible();
+    });
+
+    for (const radio of topUi.els.scopeRadios) {
+      radio.addEventListener("change", () => {
+        if (radio.checked) topUi.scope = radio.value;
+        if (!topUi.promptEdited) syncPromptIfVisible();
+        renderTopUi();
+      });
+    }
+
+    topUi.els.prompt.addEventListener("input", () => {
+      topUi.promptEdited = true;
+      topUi.promptText = topUi.els.prompt.value;
+    });
+
+    topUi.els.promptDetails.addEventListener("toggle", () => {
+      topUi.promptOpen = topUi.els.promptDetails.open;
+      if (topUi.promptOpen) syncPromptIfVisible({ force: true });
+    });
+
+    for (const btn of topUi.els.resetPromptBtns) {
+      btn.addEventListener("click", () => {
+        topUi.promptEdited = false;
+        syncPromptIfVisible({ force: true });
+        toast(t("resetPrompt"));
+      });
+    }
+
+    for (const btn of topUi.els.copySelectorBtns) {
+      btn.addEventListener("click", () => {
+        if (!topUi.selection?.selector) return;
+        void copyText(topUi.selection.selector).then(() => toast(t("copied")));
+      });
+    }
+
+    for (const btn of topUi.els.copyOuterHTMLBtns) {
+      btn.addEventListener("click", () => {
+        if (!topUi.selection?.outerHTML) return;
+        void copyText(topUi.selection.outerHTML).then(() => toast(t("copied")));
+      });
     }
   }
 
-  ensureHighlightStyle();
-  ensureRectOverlay();
+  function toast(text) {
+    if (!isTopFrame || !topUi.ready) return;
+    if (!text) return;
+    if (topUi.toastTimer) clearTimeout(topUi.toastTimer);
+    topUi.els.toast.textContent = text;
+    topUi.els.toast.classList.add("show");
+    topUi.toastTimer = setTimeout(() => {
+      topUi.els.toast.classList.remove("show");
+      topUi.toastTimer = null;
+    }, 1600);
+  }
 
-  // Frame listeners (run in every frame; mode is controlled by top-frame UI via postMessage)
+  function selectionMetaText(selection) {
+    if (!selection) return t("collapsedNoSelection");
+    const lines = [];
+    lines.push(summarizeSelection(selection) || t("collapsedSelected"));
+    if (selection.selector) lines.push(`selector: ${selection.selector}`);
+    if (selection.text) lines.push(`text: ${selection.text}`);
+    return lines.join("\n");
+  }
+
+  function statusText() {
+    if (!runtime.enabled) return "";
+    const bits = [];
+    if (runtime.selectMode) bits.push(t("collapsedSelecting"));
+    if (topUi.selection) bits.push(`${t("collapsedSelected")}: ${summarizeSelection(topUi.selection)}`);
+    else bits.push(t("collapsedNoSelection"));
+    return bits.join(" · ");
+  }
+
+  function syncPromptIfVisible({ force } = {}) {
+    if (!isTopFrame || !topUi.ready) return;
+    if (!topUi.els.promptDetails.open) return;
+    if (topUi.promptEdited && !force) return;
+    const instruction = (topUi.els.instruction.value || "").trim();
+    const selection = topUi.selection;
+    if (!instruction || !selection) return;
+    topUi.promptText = buildPrompt({ selection, instruction, scope: topUi.scope || settings.defaultScope });
+    topUi.els.prompt.value = topUi.promptText;
+  }
+
+  function renderTopUi() {
+    if (!isTopFrame || !topUi.ready) return;
+
+    if (!runtime.enabled) {
+      root.style.display = "none";
+      return;
+    }
+    root.style.display = "block";
+
+    if (!topUi.scope) topUi.scope = settings.defaultScope || "element";
+    for (const radio of topUi.els.scopeRadios) {
+      radio.checked = radio.value === topUi.scope;
+    }
+
+    topUi.els.panel.classList.toggle("open", topUi.expanded);
+    topUi.els.status.textContent = statusText();
+    topUi.els.selectionMeta.textContent = selectionMetaText(topUi.selection);
+
+    topUi.els.labels.selected.textContent = t("selectedLabel");
+    topUi.els.labels.instruction.textContent = t("instructionLabel");
+    topUi.els.labels.scope.textContent = t("scopeLabel");
+    topUi.els.labels.scopeElement.textContent = t("scopeElement");
+    topUi.els.labels.scopeSimilar.textContent = t("scopeSimilar");
+    topUi.els.labels.scopeGlobal.textContent = t("scopeGlobal");
+
+    const selectLabel = runtime.selectMode ? t("selectStop") : t("selectStart");
+    const copyLabel = t("copy");
+    const clearLabel = t("clear");
+    for (const btn of topUi.els.toggleSelectBtns) btn.textContent = selectLabel;
+    for (const btn of topUi.els.copyBtns) btn.textContent = copyLabel;
+    for (const btn of topUi.els.clearBtns) btn.textContent = clearLabel;
+    for (const btn of topUi.els.resetPromptBtns) btn.textContent = t("resetPrompt");
+    for (const btn of topUi.els.copySelectorBtns) btn.textContent = t("copySelector");
+    for (const btn of topUi.els.copyOuterHTMLBtns) btn.textContent = t("copyOuterHTML");
+    topUi.els.promptSummary.textContent = t("promptDebug");
+
+    const canCopy = Boolean(topUi.selection) && Boolean((topUi.els.instruction.value || "").trim());
+    for (const btn of topUi.els.copyBtns) btn.disabled = !canCopy;
+  }
+
+  function handleSelectionSnapshot(selection) {
+    if (!isTopFrame) return;
+    topUi.selection = selection || null;
+    if (!topUi.promptEdited) syncPromptIfVisible();
+    renderTopUi();
+  }
+
+  function clearAndStopEverywhere() {
+    clearSelection();
+    if (isTopFrame) {
+      topUi.selection = null;
+      topUi.promptEdited = false;
+      topUi.promptText = "";
+      runtime.selectMode = false;
+      broadcastRuntimeState();
+      broadcastClearSelection(null);
+      renderTopUi();
+    } else {
+      try {
+        window.top.postMessage({ source: SOURCE, type: "requestClearAndStop" }, "*");
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  async function handleCopy() {
+    if (!isTopFrame) return;
+    const instruction = (topUi.els.instruction.value || "").trim();
+    if (!instruction) {
+      toast(t("needInstruction"));
+      return;
+    }
+    if (!topUi.selection) {
+      toast(t("needSelection"));
+      return;
+    }
+
+    let prompt = "";
+    if (topUi.els.promptDetails.open && topUi.promptEdited) {
+      prompt = topUi.els.prompt.value || "";
+    } else {
+      prompt = buildPrompt({ selection: topUi.selection, instruction, scope: topUi.scope || settings.defaultScope });
+      topUi.promptText = prompt;
+      if (topUi.els.promptDetails.open && !topUi.promptEdited) topUi.els.prompt.value = prompt;
+    }
+
+    await copyText(prompt);
+    toast(t("copied"));
+  }
+
+  // Frame listeners (run in every frame)
   document.addEventListener(
     "mousemove",
     (event) => {
-      if (!state.selectMode) return;
+      if (!runtime.enabled || !runtime.selectMode) return;
       if (isUiEvent(event)) return;
       const target = event.target instanceof Element ? event.target : null;
       if (!target || isExtensionElement(target)) return;
@@ -254,33 +921,26 @@
   document.addEventListener(
     "click",
     (event) => {
-      if (!state.selectMode) return;
+      if (!runtime.enabled || !runtime.selectMode) return;
       if (isUiEvent(event)) return;
       const target = event.target instanceof Element ? event.target : null;
       if (!target || isExtensionElement(target)) return;
       event.preventDefault();
       event.stopPropagation();
-      setSelected(target);
-      state.rect = null;
-      notifySelection({ doneMode: "select" });
-      setModes({ selectMode: false, annotateMode: false });
-    },
-    true,
-  );
 
-  document.addEventListener(
-    "pointerdown",
-    (event) => {
-      if (!state.annotateMode) return;
-      if (isUiEvent(event)) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target && isExtensionElement(target)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      state.dragStart = { x: event.clientX, y: event.clientY };
-      showRect({ x: state.dragStart.x, y: state.dragStart.y, w: 0, h: 0 });
+      setSelected(target);
+
+      const selection = buildSelectionSnapshot();
+      if (!selection) return;
+
+      if (isTopFrame) {
+        broadcastClearSelection(selection.frameId);
+        handleSelectionSnapshot(selection);
+        return;
+      }
+
       try {
-        (target || document.documentElement).setPointerCapture?.(event.pointerId);
+        window.top.postMessage({ source: SOURCE, type: "selection", selection }, "*");
       } catch {
         // ignore
       }
@@ -289,360 +949,111 @@
   );
 
   document.addEventListener(
-    "pointermove",
+    "keydown",
     (event) => {
-      if (!state.annotateMode || !state.dragStart) return;
+      if (!runtime.enabled) return;
+      if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      const x1 = Math.min(state.dragStart.x, event.clientX);
-      const y1 = Math.min(state.dragStart.y, event.clientY);
-      const x2 = Math.max(state.dragStart.x, event.clientX);
-      const y2 = Math.max(state.dragStart.y, event.clientY);
-      showRect({ x: x1, y: y1, w: x2 - x1, h: y2 - y1 });
+      clearAndStopEverywhere();
     },
     true,
   );
 
-  document.addEventListener(
-    "pointerup",
-    (event) => {
-      if (!state.annotateMode || !state.dragStart) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const x1 = Math.min(state.dragStart.x, event.clientX);
-      const y1 = Math.min(state.dragStart.y, event.clientY);
-      const x2 = Math.max(state.dragStart.x, event.clientX);
-      const y2 = Math.max(state.dragStart.y, event.clientY);
-      state.dragStart = null;
-      hideRect();
-      const rect = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
-      if (rect.w < 6 || rect.h < 6) return;
-
-      const centerX = rect.x + rect.w / 2;
-      const centerY = rect.y + rect.h / 2;
-      const centerEl = document.elementFromPoint(centerX, centerY);
-      if (centerEl instanceof Element && !isExtensionElement(centerEl)) setSelected(centerEl);
-      state.rect = rect;
-      notifySelection({ doneMode: "annotate" });
-      setModes({ selectMode: false, annotateMode: false });
-    },
-    true,
-  );
-
-  // Cross-frame mode control + selection sync
+  // Cross-frame messaging
   window.addEventListener("message", (ev) => {
     const msg = ev?.data;
     if (!msg || msg.source !== SOURCE) return;
-    if (msg.type === "setModes") {
-      setModes({ selectMode: msg.selectMode, annotateMode: msg.annotateMode });
+
+    if (msg.type === "setRuntimeState") {
+      setRuntimeState({ enabled: msg.enabled, selectMode: msg.selectMode });
       relayToChildFrames(msg);
+      if (isTopFrame) renderTopUi();
+      return;
+    }
+
+    if (msg.type === "clearSelection") {
+      if (msg.exceptFrameId && msg.exceptFrameId === FRAME_ID) return;
+      clearSelection();
+      relayToChildFrames(msg);
+      return;
+    }
+
+    if (!isTopFrame) return;
+
+    if (msg.type === "selection") {
+      clearSelection();
+      const selection = msg.selection;
+      if (selection?.frameId) broadcastClearSelection(selection.frameId);
+      else broadcastClearSelection(null);
+      handleSelectionSnapshot(selection);
+      return;
+    }
+
+    if (msg.type === "requestClearAndStop") {
+      clearAndStopEverywhere();
+      return;
+    }
+
+    if (msg.type === "frameReady") {
+      frameRegistry.ids.add(msg.frameId);
+      try {
+        ev.source?.postMessage(
+          { source: SOURCE, type: "setRuntimeState", enabled: runtime.enabled, selectMode: runtime.selectMode },
+          "*",
+        );
+      } catch {
+        // ignore
+      }
+      return;
     }
   });
 
+  // Child frame ready
   if (!isTopFrame) {
     try {
-      window.top.postMessage({ source: SOURCE, type: "frameReady", frameUrl: location.href }, "*");
+      window.top.postMessage({ source: SOURCE, type: "frameReady", frameId: FRAME_ID }, "*");
     } catch {
       // ignore
     }
-    return;
   }
 
-  // Top-frame UI (only rendered in the top document)
-  root.style.display = "block";
-  const shadow = root.attachShadow({ mode: "open" });
-  shadow.innerHTML = `
-    <style>
-      :host { all: initial; }
-      .dock {
-        position: fixed;
-        right: 16px;
-        bottom: 16px;
-        z-index: 2147483647;
-        font-family: "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
-      }
-      .toggle {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        padding: 10px 12px;
-        border-radius: 999px;
-        background: #111827;
-        color: #e5e7eb;
-        border: 1px solid #1f2937;
-        cursor: pointer;
-        box-shadow: 0 12px 24px rgba(0, 0, 0, 0.2);
-      }
-      .panel {
-        margin-top: 10px;
-        width: 340px;
-        padding: 12px;
-        background: #0f172a;
-        color: #e2e8f0;
-        border-radius: 16px;
-        border: 1px solid #1f2937;
-        box-shadow: 0 12px 24px rgba(0, 0, 0, 0.35);
-        display: none;
-      }
-      .panel.open { display: block; }
-      .title {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        font-size: 14px;
-        font-weight: 600;
-        margin-bottom: 10px;
-      }
-      .close {
-        border: none;
-        background: transparent;
-        color: #94a3b8;
-        cursor: pointer;
-      }
-      .row {
-        display: flex;
-        gap: 8px;
-        margin-bottom: 8px;
-      }
-      .btn {
-        flex: 1;
-        padding: 8px 10px;
-        border-radius: 10px;
-        border: 1px solid #334155;
-        background: #111827;
-        color: #e2e8f0;
-        font-size: 12px;
-        cursor: pointer;
-      }
-      .btn.active {
-        border-color: #7c3aed;
-        color: #f5f3ff;
-        background: rgba(124, 58, 237, 0.2);
-      }
-      .field {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        margin-bottom: 8px;
-      }
-      .field label {
-        font-size: 12px;
-        color: #94a3b8;
-      }
-      textarea {
-        resize: vertical;
-        min-height: 64px;
-        border-radius: 10px;
-        border: 1px solid #334155;
-        padding: 8px;
-        background: #0b1120;
-        color: #e2e8f0;
-        font-size: 12px;
-        font-family: inherit;
-      }
-      .meta {
-        font-size: 11px;
-        color: #94a3b8;
-        line-height: 1.4;
-        background: rgba(15, 23, 42, 0.6);
-        border-radius: 10px;
-        padding: 8px;
-        white-space: pre-wrap;
-      }
-      .hint {
-        font-size: 11px;
-        color: #94a3b8;
-        margin: 2px 0 10px;
-      }
-      .output {
-        width: 100%;
-        min-height: 120px;
-      }
-      .copy {
-        width: 100%;
-        padding: 8px 10px;
-        border-radius: 10px;
-        border: 1px solid #2563eb;
-        background: #1d4ed8;
-        color: #eff6ff;
-        font-size: 12px;
-        cursor: pointer;
-      }
-    </style>
-    <div class="dock">
-      <button class="toggle" type="button">VS Inspect</button>
-      <div class="panel">
-        <div class="title">
-          <span>VS AI Studio Inspector</span>
-          <button class="close" type="button">✕</button>
-        </div>
-        <div class="row">
-          <button class="btn" data-action="select">选中元素</button>
-          <button class="btn" data-action="annotate">标注矩形</button>
-        </div>
-        <div class="hint">提示：支持 iframe 内选取（例如 AI Studio 预览区），请直接在预览中点击/拖拽。</div>
-        <div class="field">
-          <label>当前选中</label>
-          <div class="meta" data-role="selection">尚未选择</div>
-        </div>
-        <div class="field">
-          <label>修改指令</label>
-          <textarea data-role="instruction" placeholder="例如：将按钮改为紫色、文本保持一行"></textarea>
-        </div>
-        <div class="row">
-          <button class="btn" data-action="generate">生成 Prompt</button>
-        </div>
-        <div class="field">
-          <label>Prompt（粘贴给外部 AI）</label>
-          <textarea class="output" data-role="output" readonly></textarea>
-        </div>
-        <button class="copy" data-action="copy">复制 Prompt</button>
-      </div>
-    </div>
-  `;
-
-  const toggleBtn = shadow.querySelector(".toggle");
-  const panel = shadow.querySelector(".panel");
-  const closeBtn = shadow.querySelector(".close");
-  const selectBtn = shadow.querySelector("[data-action='select']");
-  const annotateBtn = shadow.querySelector("[data-action='annotate']");
-  const generateBtn = shadow.querySelector("[data-action='generate']");
-  const copyBtn = shadow.querySelector("[data-action='copy']");
-  const selectionMeta = shadow.querySelector("[data-role='selection']");
-  const instructionInput = shadow.querySelector("[data-role='instruction']");
-  const output = shadow.querySelector("[data-role='output']");
-
-  const ui = {
-    open: false,
-    selectMode: false,
-    annotateMode: false,
-    selection: null,
-  };
-
-  function renderModeButtons() {
-    selectBtn.classList.toggle("active", ui.selectMode);
-    annotateBtn.classList.toggle("active", ui.annotateMode);
-  }
-
-  function broadcastModes() {
-    const msg = { source: SOURCE, type: "setModes", selectMode: ui.selectMode, annotateMode: ui.annotateMode };
-    relayToChildFrames(msg);
-  }
-
-  function applyModes() {
-    setModes({ selectMode: ui.selectMode, annotateMode: ui.annotateMode });
-    broadcastModes();
-    renderModeButtons();
-  }
-
-  function setOpen(next) {
-    ui.open = next;
-    panel.classList.toggle("open", ui.open);
-    if (!ui.open) {
-      ui.selectMode = false;
-      ui.annotateMode = false;
-      applyModes();
-    }
-  }
-
-  function renderSelectionMeta(selection) {
-    if (!selection) {
-      selectionMeta.textContent = "尚未选择";
-      return;
-    }
-    const lines = [];
-    lines.push(selection.meta || "尚未选择");
-    if (selection.frameUrl) lines.push(`frame: ${selection.frameUrl}`);
-    selectionMeta.textContent = lines.join("\n");
-  }
-
-  function generatePrompt() {
-    const instruction = instructionInput.value.trim();
-    if (!instruction) {
-      output.value = "请先输入修改指令。";
-      return;
-    }
-    const sel = ui.selection;
-    if (!sel) {
-      output.value = "请先选中元素或标注矩形区域。";
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type === "ping") {
+      const iframeCount = isTopFrame ? document.querySelectorAll("iframe").length : 0;
+      const connectedFrames = isTopFrame ? frameRegistry.ids.size : 0;
+      sendResponse({
+        status: {
+          enabled: runtime.enabled,
+          selectMode: runtime.selectMode,
+          iframeCount,
+          connectedFrames,
+        },
+      });
       return;
     }
 
-    const rect = sel.rect;
-    const lines = [
-      "你是一个前端修改助手，只修改我选中的区域，不要影响其它内容。",
-      `页面(顶层): ${location.href}`,
-      sel.frameUrl && sel.frameUrl !== location.href ? `页面(frame): ${sel.frameUrl}` : null,
-      sel.selector ? `CSS Selector: ${sel.selector}` : "CSS Selector: unknown",
-      sel.tag ? `标签: ${sel.tag}` : "标签: unknown",
-      sel.hint ? `来源线索: ${sel.hint}` : "来源线索: unknown",
-      sel.textPreview ? `文本预览: ${sel.textPreview}` : "文本预览: none",
-      rect
-        ? `矩形区域(px, 相对 frame 视口): x=${Math.round(rect.x)}, y=${Math.round(rect.y)}, w=${Math.round(rect.w)}, h=${Math.round(rect.h)}`
-        : "矩形区域: unknown",
-      "修改指令:",
-      instruction,
-    ].filter(Boolean);
-    output.value = lines.join("\n");
-  }
-
-  function handleCopy() {
-    if (!output.value) return;
-    navigator.clipboard.writeText(output.value).catch(() => {
-      output.select();
-      document.execCommand("copy");
-    });
-  }
-
-  function handleSelectionFromFrame({ selection, doneMode }) {
-    ui.selection = selection || null;
-    renderSelectionMeta(ui.selection);
-    if (doneMode) {
-      ui.selectMode = false;
-      ui.annotateMode = false;
-      applyModes();
-    }
-  }
-
-  toggleBtn.addEventListener("click", () => setOpen(!ui.open));
-  closeBtn.addEventListener("click", () => setOpen(false));
-
-  selectBtn.addEventListener("click", () => {
-    ui.selectMode = !ui.selectMode;
-    if (ui.selectMode) ui.annotateMode = false;
-    applyModes();
-  });
-
-  annotateBtn.addEventListener("click", () => {
-    ui.annotateMode = !ui.annotateMode;
-    if (ui.annotateMode) ui.selectMode = false;
-    applyModes();
-  });
-
-  generateBtn.addEventListener("click", generatePrompt);
-  copyBtn.addEventListener("click", handleCopy);
-
-  onSelection = ({ selection, doneMode }) => handleSelectionFromFrame({ selection, doneMode });
-
-  window.addEventListener("message", (ev) => {
-    const msg = ev?.data;
-    if (!msg || msg.source !== SOURCE) return;
-    if (msg.type === "selection") {
-      handleSelectionFromFrame({ selection: msg.selection, doneMode: msg.doneMode });
+    if (msg?.type === "settingsUpdated") {
+      applySettings(msg.settings || null);
+      const iframeCount = isTopFrame ? document.querySelectorAll("iframe").length : 0;
+      const connectedFrames = isTopFrame ? frameRegistry.ids.size : 0;
+      sendResponse({
+        ok: true,
+        status: {
+          enabled: runtime.enabled,
+          selectMode: runtime.selectMode,
+          iframeCount,
+          connectedFrames,
+        },
+      });
       return;
-    }
-    if (msg.type === "frameReady") {
-      try {
-        ev.source?.postMessage({ source: SOURCE, type: "setModes", selectMode: ui.selectMode, annotateMode: ui.annotateMode }, "*");
-      } catch {
-        // ignore
-      }
     }
   });
 
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (msg && msg.type === "toggle") {
-      setOpen(!ui.open);
-    }
+  void readSettings().then((saved) => {
+    applySettings(saved);
+    if (!isTopFrame) return;
+    // Keep top-frame UI hidden until enabled
+    if (!runtime.enabled) root.style.display = "none";
   });
 })();

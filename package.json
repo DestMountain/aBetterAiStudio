@@ -2,9 +2,9 @@
   "name": "vs-ai-studio-inspect",
   "private": true,
   "version": "0.1.0",
-  "description": "Chrome extension: inspect/annotate web elements and generate AI edit prompts.",
+  "description": "Chrome extension: inspect web elements and generate AI edit prompts.",
   "scripts": {
-    "check": "node --check background.js && node --check contentScript.js",
+    "check": "node --check contentScript.js && node --check popup.js",
     "test": "npm run check"
   },
   "engines": {

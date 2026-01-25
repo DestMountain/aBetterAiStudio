@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>VS Inspect</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div class="title">VS Inspect</div>
+      <div class="subtitle">设置</div>
+    </header>
+
+    <section class="card">
+      <label class="row">
+        <span>启用</span>
+        <input id="enabled" type="checkbox" />
+      </label>
+    </section>
+
+    <details class="card" open>
+      <summary>高级设置</summary>
+      <div class="grid">
+        <label class="field">
+          <span>语言</span>
+          <select id="language">
+            <option value="zh-CN">中文</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span>Prompt 模板</span>
+          <select id="template">
+            <option value="compact">精简</option>
+            <option value="full">完整</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span>默认作用范围</span>
+          <select id="defaultScope">
+            <option value="element">仅此元素</option>
+            <option value="similar">同类元素</option>
+            <option value="global">全局</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="checklist">
+        <div class="checklist-title">Prompt 字段</div>
+        <label class="check">
+          <input id="includeSelector" type="checkbox" />
+          <span>CSS selector</span>
+        </label>
+        <label class="check">
+          <input id="includeText" type="checkbox" />
+          <span>文本/关键属性</span>
+        </label>
+        <label class="check">
+          <input id="includeOuterHTML" type="checkbox" />
+          <span>outerHTML（截断）</span>
+        </label>
+        <label class="check">
+          <input id="includeStyles" type="checkbox" />
+          <span>样式片段摘要（可选）</span>
+        </label>
+        <label class="check">
+          <input id="includeHint" type="checkbox" />
+          <span>组件/文件线索（可选）</span>
+        </label>
+        <label class="check">
+          <input id="includeParent" type="checkbox" />
+          <span>父级上下文（可选）</span>
+        </label>
+      </div>
+      <div class="muted" id="lockedHint">提示：精简模板会强制包含 selector / 文本 / outerHTML。</div>
+    </details>
+
+    <section class="card">
+      <div class="status-title">状态</div>
+      <div class="status" id="statusText">检测中…</div>
+      <button class="btn" id="recheck" type="button">重新检测</button>
+      <div class="muted">
+        若提示“无法注入”，请刷新页面或确认当前页面不是 `chrome://`/Chrome Web Store 等受限页面。
+      </div>
+    </section>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
+
