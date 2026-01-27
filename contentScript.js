@@ -305,6 +305,8 @@
       clear: "清除",
       copy: "复制",
       copied: "已复制，去粘贴即可",
+      copiedTarget: "已复制目标信息（请补充修改指令）",
+      copyFailed: "复制失败，请重试",
       needInstruction: "请先输入修改指令。",
       needSelection: "请先选中页面元素。",
       collapsedNoSelection: "未选中",
@@ -329,6 +331,8 @@
       clear: "Clear",
       copy: "Copy",
       copied: "Copied. Paste it anywhere.",
+      copiedTarget: "Copied target info (add instruction).",
+      copyFailed: "Copy failed. Please try again.",
       needInstruction: "Please enter an instruction.",
       needSelection: "Please select an element first.",
       collapsedNoSelection: "No selection",
@@ -424,6 +428,58 @@
     return lines.filter(Boolean).join("\n");
   }
 
+  function buildTargetOnlyPrompt({ selection, scope }) {
+    const lines = [];
+    const lang = settings.language || "zh-CN";
+    const scopeText = scopeLabel(scope);
+
+    if (lang === "en") {
+      lines.push(`Scope: ${scopeText}`);
+      lines.push("");
+      lines.push("Target:");
+      if (shouldInclude("selector")) lines.push(`CSS selector: ${selection.selector || "unknown"}`);
+      if (shouldInclude("text")) lines.push(`Text/attrs: ${selection.text || "none"}`);
+      if (shouldInclude("outerHTML")) {
+        lines.push("outerHTML:");
+        lines.push(selection.outerHTML || "unknown");
+      }
+      if (shouldInclude("styles") && selection.styles) lines.push(`Styles: ${selection.styles}`);
+      if (shouldInclude("parent") && selection.parent) {
+        lines.push("");
+        lines.push("Context:");
+        lines.push(selection.parent);
+      }
+      if (shouldInclude("hint") && selection.hint) lines.push(`Hint: ${selection.hint}`);
+      if (selection.inIframe) lines.push("Note: The element may be inside an iframe.");
+      lines.push("");
+      lines.push("Instruction:");
+      lines.push("<fill in your instruction here>");
+      return lines.filter(Boolean).join("\n");
+    }
+
+    lines.push(`作用范围：${scopeText}`);
+    lines.push("");
+    lines.push("目标信息：");
+    if (shouldInclude("selector")) lines.push(`CSS selector: ${selection.selector || "unknown"}`);
+    if (shouldInclude("text")) lines.push(`文本/关键属性: ${selection.text || "none"}`);
+    if (shouldInclude("outerHTML")) {
+      lines.push("outerHTML:");
+      lines.push(selection.outerHTML || "unknown");
+    }
+    if (shouldInclude("styles") && selection.styles) lines.push(`样式摘要: ${selection.styles}`);
+    if (shouldInclude("parent") && selection.parent) {
+      lines.push("");
+      lines.push("上下文：");
+      lines.push(selection.parent);
+    }
+    if (shouldInclude("hint") && selection.hint) lines.push(`来源线索: ${selection.hint}`);
+    if (selection.inIframe) lines.push("备注：该元素可能位于 iframe 内。");
+    lines.push("");
+    lines.push("修改指令：");
+    lines.push("<请在此填写你的修改指令>");
+    return lines.filter(Boolean).join("\n");
+  }
+
   function copyText(text) {
     return navigator.clipboard.writeText(text).catch(() => {
       const ta = document.createElement("textarea");
@@ -453,6 +509,33 @@
     els: {},
     toastTimer: null,
   };
+
+  function notifyTopToast(text) {
+    if (!text) return;
+    if (isTopFrame) {
+      toast(text);
+      return;
+    }
+    try {
+      window.top.postMessage({ source: SOURCE, type: "toast", text }, "*");
+    } catch {
+      // ignore
+    }
+  }
+
+  function autoCopyAfterSelection(selection) {
+    if (!runtime.enabled || !selection) return;
+    const scope = isTopFrame ? topUi.scope || settings.defaultScope : settings.defaultScope;
+    const instruction = isTopFrame && topUi.ready ? (topUi.els.instruction.value || "").trim() : "";
+    const text = instruction
+      ? buildPrompt({ selection, instruction, scope })
+      : buildTargetOnlyPrompt({ selection, scope });
+    const toastText = instruction ? t("copied") : t("copiedTarget");
+    void copyText(text).then(
+      () => notifyTopToast(toastText),
+      () => notifyTopToast(t("copyFailed")),
+    );
+  }
 
   function ensureTopUi() {
     if (!isTopFrame || topUi.ready) return;
@@ -807,10 +890,13 @@
     if (!isTopFrame || !topUi.ready) return;
     if (!topUi.els.promptDetails.open) return;
     if (topUi.promptEdited && !force) return;
-    const instruction = (topUi.els.instruction.value || "").trim();
     const selection = topUi.selection;
-    if (!instruction || !selection) return;
-    topUi.promptText = buildPrompt({ selection, instruction, scope: topUi.scope || settings.defaultScope });
+    if (!selection) return;
+    const instruction = (topUi.els.instruction.value || "").trim();
+    const scope = topUi.scope || settings.defaultScope;
+    topUi.promptText = instruction
+      ? buildPrompt({ selection, instruction, scope })
+      : buildTargetOnlyPrompt({ selection, scope });
     topUi.els.prompt.value = topUi.promptText;
   }
 
@@ -850,7 +936,7 @@
     for (const btn of topUi.els.copyOuterHTMLBtns) btn.textContent = t("copyOuterHTML");
     topUi.els.promptSummary.textContent = t("promptDebug");
 
-    const canCopy = Boolean(topUi.selection) && Boolean((topUi.els.instruction.value || "").trim());
+    const canCopy = Boolean(topUi.selection);
     for (const btn of topUi.els.copyBtns) btn.disabled = !canCopy;
   }
 
@@ -882,27 +968,29 @@
 
   async function handleCopy() {
     if (!isTopFrame) return;
-    const instruction = (topUi.els.instruction.value || "").trim();
-    if (!instruction) {
-      toast(t("needInstruction"));
-      return;
-    }
     if (!topUi.selection) {
       toast(t("needSelection"));
       return;
     }
 
     let prompt = "";
-    if (topUi.els.promptDetails.open && topUi.promptEdited) {
-      prompt = topUi.els.prompt.value || "";
+    const editedPrompt = topUi.els.promptDetails.open && topUi.promptEdited ? (topUi.els.prompt.value || "").trim() : "";
+    if (editedPrompt) {
+      prompt = editedPrompt;
     } else {
-      prompt = buildPrompt({ selection: topUi.selection, instruction, scope: topUi.scope || settings.defaultScope });
+      const instruction = (topUi.els.instruction.value || "").trim();
+      const scope = topUi.scope || settings.defaultScope;
+      prompt = instruction
+        ? buildPrompt({ selection: topUi.selection, instruction, scope })
+        : buildTargetOnlyPrompt({ selection: topUi.selection, scope });
       topUi.promptText = prompt;
       if (topUi.els.promptDetails.open && !topUi.promptEdited) topUi.els.prompt.value = prompt;
     }
 
-    await copyText(prompt);
-    toast(t("copied"));
+    await copyText(prompt).then(
+      () => toast(editedPrompt || (topUi.els.instruction.value || "").trim() ? t("copied") : t("copiedTarget")),
+      () => toast(t("copyFailed")),
+    );
   }
 
   // Frame listeners (run in every frame)
@@ -936,9 +1024,11 @@
       if (isTopFrame) {
         broadcastClearSelection(selection.frameId);
         handleSelectionSnapshot(selection);
+        autoCopyAfterSelection(selection);
         return;
       }
 
+      autoCopyAfterSelection(selection);
       try {
         window.top.postMessage({ source: SOURCE, type: "selection", selection }, "*");
       } catch {
@@ -980,6 +1070,11 @@
     }
 
     if (!isTopFrame) return;
+
+    if (msg.type === "toast") {
+      toast(msg.text);
+      return;
+    }
 
     if (msg.type === "selection") {
       clearSelection();
