@@ -1,5 +1,6 @@
 (() => {
   const SETTINGS_KEY = "vsInspectSettings";
+  const INSTRUCTION_KEY = "vsInspectDraftInstruction";
 
   const DEFAULT_SETTINGS = {
     enabled: false,
@@ -17,6 +18,7 @@
   };
 
   const elEnabled = document.getElementById("enabled");
+  const elInstruction = document.getElementById("instruction");
   const elLanguage = document.getElementById("language");
   const elTemplate = document.getElementById("template");
   const elDefaultScope = document.getElementById("defaultScope");
@@ -31,6 +33,8 @@
   const elRecheck = document.getElementById("recheck");
 
   let settings = structuredClone(DEFAULT_SETTINGS);
+  let draftInstruction = "";
+  let instructionTimer = null;
 
   function storageGet(key) {
     return new Promise((resolve) => {
@@ -41,6 +45,18 @@
   function storageSet(value) {
     return new Promise((resolve) => {
       chrome.storage.sync.set({ [SETTINGS_KEY]: value }, () => resolve());
+    });
+  }
+
+  function instructionGet() {
+    return new Promise((resolve) => {
+      chrome.storage.sync.get([INSTRUCTION_KEY], (res) => resolve(res?.[INSTRUCTION_KEY] || ""));
+    });
+  }
+
+  function instructionSet(value) {
+    return new Promise((resolve) => {
+      chrome.storage.sync.set({ [INSTRUCTION_KEY]: value }, () => resolve());
     });
   }
 
@@ -102,6 +118,17 @@
     await refreshStatus();
   }
 
+  async function saveInstructionAndNotify() {
+    const next = (elInstruction.value || "").trim();
+    draftInstruction = next;
+    await instructionSet(draftInstruction);
+    try {
+      await sendMessageToActiveTab({ type: "instructionUpdated", instruction: draftInstruction });
+    } catch {
+      // ignore (page might not allow injection)
+    }
+  }
+
   function makeStatusText(status) {
     if (!status) return "未检测到页面脚本。\n可能原因：页面禁止注入（chrome:// / Chrome Web Store）或需要刷新页面。";
     const lines = [];
@@ -136,6 +163,15 @@
       settings.enabled = elEnabled.checked;
       void saveAndNotify();
     });
+
+    elInstruction.addEventListener("input", () => {
+      if (instructionTimer) clearTimeout(instructionTimer);
+      instructionTimer = setTimeout(() => {
+        instructionTimer = null;
+        void saveInstructionAndNotify();
+      }, 250);
+    });
+
     elLanguage.addEventListener("change", () => {
       settings.language = elLanguage.value;
       void saveAndNotify();
@@ -180,11 +216,12 @@
     const saved = (await storageGet(SETTINGS_KEY)) || null;
     settings = { ...structuredClone(DEFAULT_SETTINGS), ...(saved || {}) };
     settings.include = { ...structuredClone(DEFAULT_SETTINGS.include), ...(saved?.include || {}) };
+    draftInstruction = (await instructionGet()) || "";
     render();
+    elInstruction.value = draftInstruction;
     bindEvents();
     await refreshStatus();
   }
 
   void init();
 })();
-

@@ -75,6 +75,19 @@ select {
   font-size: 12px;
 }
 
+.textarea {
+  width: 100%;
+  min-height: 68px;
+  resize: vertical;
+  border-radius: 10px;
+  border: 1px solid #334155;
+  padding: 8px;
+  background: #0b1120;
+  color: #e2e8f0;
+  font-size: 12px;
+  font-family: inherit;
+}
+
 .divider {
   height: 1px;
   background: #1f2937;
@@ -138,4 +151,3 @@ select {
 .btn:active {
   transform: translateY(1px);
 }
-

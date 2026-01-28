@@ -3,6 +3,7 @@
   const ROOT_ID = "vs-inspect-root";
   const STYLE_ID = "vs-inspect-style";
   const SETTINGS_KEY = "vsInspectSettings";
+  const INSTRUCTION_KEY = "vsInspectDraftInstruction";
 
   if (document.getElementById(ROOT_ID)) return;
 
@@ -45,6 +46,8 @@
   };
 
   let settings = structuredClone(DEFAULT_SETTINGS);
+  let draftInstruction = "";
+  let draftInstructionTimer = null;
 
   const frameRegistry = {
     ids: new Set(),
@@ -244,6 +247,29 @@
       } catch {
         // ignore
       }
+    }
+  }
+
+  function readDraftInstruction() {
+    return new Promise((resolve) => {
+      chrome.storage.sync.get([INSTRUCTION_KEY], (res) => resolve(res?.[INSTRUCTION_KEY] || ""));
+    });
+  }
+
+  function persistDraftInstructionDebounced(value) {
+    if (draftInstructionTimer) clearTimeout(draftInstructionTimer);
+    draftInstructionTimer = setTimeout(() => {
+      draftInstructionTimer = null;
+      chrome.storage.sync.set({ [INSTRUCTION_KEY]: value });
+    }, 300);
+  }
+
+  function setDraftInstruction(value, { persist } = {}) {
+    draftInstruction = (value || "").toString();
+    if (persist) persistDraftInstructionDebounced(draftInstruction);
+    if (isTopFrame && topUi.ready) {
+      topUi.els.instruction.value = draftInstruction;
+      if (!topUi.promptEdited) syncPromptIfVisible({ force: true });
     }
   }
 
@@ -526,7 +552,7 @@
   function autoCopyAfterSelection(selection) {
     if (!runtime.enabled || !selection) return;
     const scope = isTopFrame ? topUi.scope || settings.defaultScope : settings.defaultScope;
-    const instruction = isTopFrame && topUi.ready ? (topUi.els.instruction.value || "").trim() : "";
+    const instruction = (draftInstruction || "").trim();
     const text = instruction
       ? buildPrompt({ selection, instruction, scope })
       : buildTargetOnlyPrompt({ selection, scope });
@@ -811,7 +837,8 @@
     }
 
     topUi.els.instruction.addEventListener("input", () => {
-      topUi.instruction = topUi.els.instruction.value;
+      draftInstruction = topUi.els.instruction.value;
+      persistDraftInstructionDebounced(draftInstruction);
       if (!topUi.promptEdited) syncPromptIfVisible();
     });
 
@@ -854,6 +881,8 @@
         void copyText(topUi.selection.outerHTML).then(() => toast(t("copied")));
       });
     }
+
+    topUi.els.instruction.value = draftInstruction;
   }
 
   function toast(text) {
@@ -1062,6 +1091,12 @@
       return;
     }
 
+    if (msg.type === "setDraftInstruction") {
+      setDraftInstruction(msg.instruction || "");
+      relayToChildFrames(msg);
+      return;
+    }
+
     if (msg.type === "clearSelection") {
       if (msg.exceptFrameId && msg.exceptFrameId === FRAME_ID) return;
       clearSelection();
@@ -1097,6 +1132,7 @@
           { source: SOURCE, type: "setRuntimeState", enabled: runtime.enabled, selectMode: runtime.selectMode },
           "*",
         );
+        ev.source?.postMessage({ source: SOURCE, type: "setDraftInstruction", instruction: draftInstruction }, "*");
       } catch {
         // ignore
       }
@@ -1143,9 +1179,17 @@
       });
       return;
     }
+
+    if (msg?.type === "instructionUpdated") {
+      setDraftInstruction(msg.instruction || "");
+      relayToChildFrames({ source: SOURCE, type: "setDraftInstruction", instruction: draftInstruction });
+      sendResponse({ ok: true });
+      return;
+    }
   });
 
-  void readSettings().then((saved) => {
+  void Promise.all([readSettings(), readDraftInstruction()]).then(([saved, instruction]) => {
+    setDraftInstruction(instruction || "");
     applySettings(saved);
     if (!isTopFrame) return;
     // Keep top-frame UI hidden until enabled
